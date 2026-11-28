@@ -1,0 +1,38 @@
+name: Build ESP32-38P Full 1MB
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 Core 3.1.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf ~/.arduino15
+          gh release download 3.1.1 -R espressif/arduino-esp32 -p package_esp32_index.json
+          arduino-cli core update-index --additional-urls "file://$(pwd)/package_esp32_index.json"
+          arduino-cli core install esp32:esp32@3.1.1 --additional-urls "file://$(pwd)/package_esp32_index.json"
+
+      - name: Compile & Merge Clean 1MB
+        run: |
+          mkdir -p /tmp/sketch ./build
+          cp Toshiba_V2.ino /tmp/sketch/sketch.ino
+          arduino-cli compile --fqbn esp32:esp32:esp32 --board-options FlashMode=dio --output-dir /tmp/out /tmp/sketch
+          BOOT_APP0=$(find ~/.arduino15 -name "boot_app0.bin" | head -n 1)
+          ESPTOOL=$(find ~/.arduino15 -type f \( -name "esptool" -o -name "esptool.py" \) | head -n 1)
+          "$ESPTOOL" --chip esp32 merge_bin -o ./build/Toshiba_Full_1MB.bin --flash_mode dio --flash_freq 40m --flash_size 4MB 0x1000 /tmp/out/sketch.ino.bootloader.bin 0x8000 /tmp/out/sketch.ino.partitions.bin 0xe000 "$BOOT_APP0" 0x10000 /tmp/out/sketch.ino.bin
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: Toshiba-Full-1MB
+          path: ./build/Toshiba_Full_1MB.bin
+          
