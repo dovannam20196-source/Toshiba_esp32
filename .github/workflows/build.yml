@@ -1,108 +1,241 @@
-name: Build ESP32
-on: [push, workflow_dispatch]
-permissions:
-  contents: write
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: arduino/setup-arduino-cli@v1
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download 3.1.1 -R espressif/arduino-esp32 -p package_esp32_index.json
-          arduino-cli core update-index --additional-urls "file://$(pwd)/package_esp32_index.json"
-          arduino-cli core install esp32:esp32@3.1.1 --additional-urls "file://$(pwd)/package_esp32_index.json"
-          mkdir -p /tmp/s ./build
-          cat << 'EOF' > /tmp/s/s.ino
-          #include <WiFi.h>
-          #include <WebServer.h>
-          #include <Update.h>
-          #include <Preferences.h>
-          #include <math.h>
-          const float NGAT_MAT[5]={0,6,5,4,3},CHAY_MAT[5]={0,8.5,7.5,6.5,5.5},NGAT_DA[5]={0,-16,-18,-20,-22};
-          float t1=0,t2=0,t3=0,t4=0;
-          int muc=2,locPct=0,rpm=0;
-          bool autoMode=true,xaDa=false,locOn=false,quatOn=false,cuaMo=false;
-          unsigned long gioLoc=0,lastSec=0,startXaDa=0,offLocTime=0,lastHall=0;
-          volatile unsigned long xung=0;
-          WebServer server(80);
-          Preferences prefs;
-          void IRAM_ATTR isrHall(){xung++;}
-          float docNTC(int p,float r25){
-            long s=0;for(int i=0;i<20;i++){s+=analogRead(p);delayMicroseconds(200);}
-            float a=s/20.0;if(a<50||a>4040)return -99.9;
-            float r=3600.0*(a/(4095.0-a));
-            return(1.0/(log(r/r25)/3950.0+1.0/298.15))-273.15;
-          }
-          void setLedMuc(){
-            digitalWrite(4,muc==1?0:1);digitalWrite(5,muc==2?0:1);
-            digitalWrite(23,muc==3?0:1);digitalWrite(19,muc==4?0:1);
-          }
-          void setLoc(int pct){
-            locPct=pct;
-            if(pct>0){
-              if(!locOn&&(millis()-offLocTime<180000)&&offLocTime!=0)return;
-              locOn=true;digitalWrite(17,0);ledcWrite(25,map(pct,0,100,0,255));
-            }else{
-              if(locOn)offLocTime=millis();
-              locOn=false;ledcWrite(25,0);digitalWrite(17,1);
-            }
-          }
-          void setQuat(bool on){quatOn=on;digitalWrite(21,on?0:1);}
-          const char HTML[] PROGMEM=R"rawliteral(
-          <!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-          <style>body{font-family:sans-serif;background:#0f172a;color:#fff;padding:12px}.c{background:#1e293b;padding:12px;border-radius:10px;margin-bottom:10px}.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}.b{background:#334155;padding:8px;border-radius:8px;text-align:center}.v{font-size:20px;font-weight:bold;color:#38bdf8}button{width:100%;padding:12px;border:0;border-radius:8px;font-size:15px;font-weight:bold;color:#fff;background:#0284c7;margin-top:8px}</style></head><body>
-          <h3 style="text-align:center">TỦ LẠNH TOSHIBA ESP32</h3>
-          <div class="c g"><div class="b">Ngăn Mát<div class="v" id="t2">--</div></div><div class="b">Ngăn Đá<div class="v" id="t3">--</div></div><div class="b">Xả Đá<div class="v" id="t1">--</div></div><div class="b">Môi Trường<div class="v" id="t4">--</div></div></div>
-          <div class="c">Chế độ: <b id="st">--</b> | Mức: <b id="m">--</b><br>Cửa: <b id="cua">--</b> | Quạt: <b id="q">--</b> | Lốc: <b id="l">--</b></div>
-          <div class="c"><button onclick="f('muc=1')">Đổi Mức Lạnh (1-4)</button><div class="g"><button style="background:#d97706" onclick="f('xd=1')">Xả Đá Ngay</button><button style="background:#16a34a" onclick="f('au=1')">Tự Động</button></div><div class="g"><button onclick="f('fan=1')">Test Bật Quạt</button><button style="background:#dc2626" onclick="f('fan=0')">Test Tắt Quạt</button></div><button style="background:#475569" onclick="location.href='/update'">Nạp OTA Wi-Fi</button></div>
-          <script>function f(q){fetch('/cmd?'+q).then(ld)}function ld(){fetch('/data').then(r=>r.json()).then(d=>{t1.innerText=d.t1+'°C';t2.innerText=d.t2+'°C';t3.innerText=d.t3+'°C';t4.innerText=d.t4+'°C';st.innerText=d.xd?'XẢ ĐÁ':(d.au?'TỰ ĐỘNG':'TEST');m.innerText='Mức '+d.m;cua.innerText=d.c?'MỞ':'ĐÓNG';q.innerText=d.f?('CHẠY '+d.rpm+'RPM'):'DỪNG';l.innerText=d.l+'%'})}setInterval(ld,1000);ld()</script></body></html>
-          )rawliteral";
-          void setup(){
-            prefs.begin("tsh",false);muc=prefs.getInt("m",2);if(muc<1||muc>4)muc=2;
-            int out[]={16,17,21,22,4,5,23,19};for(int p:out){pinMode(p,OUTPUT);digitalWrite(p,1);}
-            pinMode(18,INPUT_PULLUP);pinMode(27,INPUT_PULLUP);setLedMuc();
-            ledcAttach(25,1000,8);ledcWrite(25,0);
-            pinMode(26,INPUT_PULLUP);attachInterrupt(digitalPinToInterrupt(26),isrHall,FALLING);
-            WiFi.mode(WIFI_AP);WiFi.softAP("TuLanh_Toshiba_Inverter","88888888");
-            server.on("/",[](){server.send_P(200,"text/html",HTML);});
-            server.on("/data",[](){server.send(200,"application/json","{\"t1\":"+String(t1,1)+",\"t2\":"+String(t2,1)+",\"t3\":"+String(t3,1)+",\"t4\":"+String(t4,1)+",\"xd\":"+String(xaDa)+",\"au\":"+String(autoMode)+",\"m\":"+String(muc)+",\"c\":"+String(cuaMo)+",\"f\":"+String(quatOn)+",\"rpm\":"+String(rpm)+",\"l\":"+String(locPct)+"}");});
-            server.on("/cmd",[](){
-              if(server.hasArg("muc")){muc=(muc%4)+1;prefs.putInt("m",muc);setLedMuc();}
-              if(server.hasArg("xd")){autoMode=true;xaDa=true;startXaDa=millis();setLoc(0);setQuat(false);digitalWrite(16,0);}
-              if(server.hasArg("au")){autoMode=true;xaDa=false;digitalWrite(16,1);}
-              if(server.hasArg("fan")){autoMode=false;setQuat(server.arg("fan").toInt()==1);}
-              server.send(200,"text/plain","OK");
-            });
-            server.on("/update",HTTP_GET,[](){server.send(200,"text/html","<form method='POST' action='/update' enctype='multipart/form-data'><input type='file' name='u'><button>Nạp OTA</button></form>");});
-            server.on("/update",HTTP_POST,[](){server.send(200,"text/plain",Update.hasError()?"LOI":"OK");delay(500);ESP.restart();},[](){HTTPUpload& u=server.upload();if(u.status==UPLOAD_FILE_START)Update.begin(UPDATE_SIZE_UNKNOWN);else if(u.status==UPLOAD_FILE_WRITE)Update.write(u.buf,u.currentSize);else if(u.status==UPLOAD_FILE_END)Update.end(true);});
-            server.begin();
-          }
-          void loop(){
-            server.handleClient();
-            t1=docNTC(32,5000);t2=docNTC(33,10000);t3=docNTC(34,2000);t4=docNTC(35,2000);
-            static unsigned long bt=0;if(digitalRead(18)==0&&millis()-bt>300){bt=millis();muc=(muc%4)+1;prefs.putInt("m",muc);setLedMuc();}
-            cuaMo=(digitalRead(27)==0);digitalWrite(22,cuaMo?0:1);
-            if(millis()-lastHall>=1000){rpm=(xung*60)/2;xung=0;lastHall=millis();}
-            if(autoMode){
-              if(xaDa){
-                setLoc(0);setQuat(false);digitalWrite(16,0);
-                if((t1>-50&&t1>=12)||millis()-startXaDa>1500000){digitalWrite(16,1);xaDa=false;gioLoc=0;}
-              }else{
-                digitalWrite(16,1);
-                if(locOn&&millis()-lastSec>=1000){gioLoc++;lastSec=millis();if(gioLoc>=28800&&t1<2){xaDa=true;startXaDa=millis();}}
-                if(t2>CHAY_MAT[muc]||t3>NGAT_DA[muc]+2.5){setLoc(t2>CHAY_MAT[muc]+3?90:65);setQuat(!cuaMo);}
-                else if(t2<=NGAT_MAT[muc]&&t3<=NGAT_DA[muc]){setLoc(0);setQuat(false);}
-              }
-            }
-          }
-          EOF
-          sed -i 's/^          //' /tmp/s/s.ino
-          arduino-cli compile --fqbn esp32:esp32:esp32 --board-options FlashMode=dio --output-dir /tmp/o /tmp/s
-          B=$(find ~/.arduino15 -name "boot_app0.bin" | head -n 1)
-          T=$(find ~/.arduino15 -type f \( -name "esptool" -o -name "esptool.py" \) | head -n 1)
-          "$T" --chip esp32 merge_bin -o ./build/Toshiba_Full_1MB.bin --flash_mode dio --flash_freq 40m --flash_size 4MB 0x1000 /tmp/o/s.ino.bootloader.bin 0x8000 /tmp/o/s.ino.partitions.bin 0xe000 "$B" 0x10000 /tmp/o/s.ino.bin
-          gh release create "v1.0.${{ github.run_number }}" ./build/Toshiba_Full_1MB.bin --title "FW v1.0.${{ github.run_number }}" --notes "OK"
-          
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Update.h>
+#include <Preferences.h>
+#include <math.h>
+
+const char* AP_SSID = "TuLanh_Toshiba_Inverter";
+const char* AP_PASS = "88888888";
+
+// =========================================================================
+// SO DO CHAN CHUAN (TANG DAN DEU TU G4 DEN G35)
+// =========================================================================
+// 1. Cum Bo phim 7 day (KB-5150&)
+#define PIN_LED1         4   // Day Hong bo phim (Muc 1)
+#define PIN_LED2         5   // Day Vang bo phim (Muc 2)
+#define PIN_NUT_SW1      18  // Day Do bo phim (Nut nhan doi muc 1 -> 4)
+#define PIN_LED3         19  // Day Tim bo phim (Muc 3)
+#define PIN_LED4         21  // Day Xanh duong bo phim (Muc 4)
+
+// 2. Cum 4 Kenh Relay (Kich muc LOW)
+#define PIN_RL_XADA      13  // IN1: Xa da 220V
+#define PIN_RL_BLOCK_PWR 14  // IN2: Nguon 220V bo cong suat loc
+#define PIN_RL_QUAT      16  // IN3: Quat dan lanh (COM3=+5V, NO3 qua tro 3.6k -> day Vang)
+#define PIN_RL_DEN       17  // IN4: Den khoang tu (COM4=GND, NO4 -> day Trang den LED)
+
+// 3. Cum Tin hieu Tu & PWM Loc
+#define PIN_CONGTAC_CUA  22  // Cong tac cua tu (1 day vao G22, 1 day ve GND)
+#define PIN_HALL_QUAT    23  // Xung Hall quat (Day Tim F-FB + tro keo len 3.6k len 3V3)
+#define PIN_PWM_BLOCK    25  // Xung PWM dieu toc sang bo cong suat loc Inverter
+
+// 4. Cum 4 Cam bien nhiet do NTC (Tro phan ap 3.6k len 3V3, dau chung ve GND)
+#define PIN_CB_XADA      32  // Cam bien Xa da (5k)
+#define PIN_CB_NGANMAT   33  // Cam bien Ngan lanh (10k)
+#define PIN_CB_NGANDA    34  // Cam bien Khoang da (2k)
+#define PIN_CB_MOITRUONG 35  // Cam bien Moi truong (2k)
+
+// =========================================================================
+// THONG SO CAI DAT & BIEN HE THONG
+// =========================================================================
+const float R_PULLUP = 3600.0;
+const int PWM_FREQ_BLOCK = 1000;
+const int PWM_RES        = 8;
+
+// Bang nhiet do chay/ngat theo 4 muc chon (Muc 1 -> Muc 4)
+const float NGAT_MAT = {0, 6.0, 5.0, 4.0, 3.0};
+const float CHAY_MAT = {0, 8.5, 7.5, 6.5, 5.5};
+const float NGAT_DA  = {0, -16.0, -18.0, -20.0, -22.0};
+
+float tXaDa = 0, tNganMat = 0, tNganDa = 0, tMoiTruong = 0;
+int mucNhiet = 2;
+bool cheDoAuto = true;
+bool dangXaDa = false;
+bool locDangChay = false;
+bool quatDangChay = false;
+bool cuaMo = false;
+int tocDoLocPct = 0;
+
+unsigned long tongGioChayLoc = 0;
+unsigned long lastCheckLoc = 0;
+unsigned long batDauXaDa = 0;
+unsigned long thoiDiemTatLoc = 0;
+
+volatile unsigned long xungHall = 0;
+int fanRPM = 0;
+unsigned long lastHallCalc = 0;
+
+WebServer server(80);
+Preferences prefs;
+
+void IRAM_ATTR ngatHall() { xungHall++; }
+
+float docNhietDo(int pin, float r25, float beta) {
+  long tongADC = 0;
+  for (int i = 0; i < 20; i++) {
+    tongADC += analogRead(pin);
+    delayMicroseconds(200);
+  }
+  float adc = tongADC / 20.0;
+  if (adc < 50 || adc > 4040) return -99.9;
+  float rNTC = R_PULLUP * (adc / (4095.0 - adc));
+  float steinhart = log(rNTC / r25) / beta + 1.0 / (25.0 + 273.15);
+  return (1.0 / steinhart) - 273.15;
+}
+
+// Kich transistor NPN Q1-Q4 tren bo phim: HIGH = Sang 1 bong dang chon
+void capNhatLedBoPhim() {
+  digitalWrite(PIN_LED1, mucNhiet == 1 ? HIGH : LOW);
+  digitalWrite(PIN_LED2, mucNhiet == 2 ? HIGH : LOW);
+  digitalWrite(PIN_LED3, mucNhiet == 3 ? HIGH : LOW);
+  digitalWrite(PIN_LED4, mucNhiet == 4 ? HIGH : LOW);
+}
+
+void dieuKhienLoc(int pct, bool epChayTest = false) {
+  tocDoLocPct = pct;
+  if (pct > 0) {
+    if (!epChayTest && !locDangChay && (millis() - thoiDiemTatLoc < 180000) && thoiDiemTatLoc != 0) return;
+    locDangChay = true;
+    digitalWrite(PIN_RL_BLOCK_PWR, LOW);
+    ledcWrite(PIN_PWM_BLOCK, map(pct, 0, 100, 0, 255));
+  } else {
+    if (locDangChay) thoiDiemTatLoc = millis();
+    locDangChay = false;
+    ledcWrite(PIN_PWM_BLOCK, 0);
+    digitalWrite(PIN_RL_BLOCK_PWR, HIGH);
+  }
+}
+
+void dieuKhienQuat(bool bat) {
+  quatDangChay = bat;
+  digitalWrite(PIN_RL_QUAT, bat ? LOW : HIGH);
+}
+
+// =========================================================================
+// GIAO DIEN WEB DIEU KHIEN & TEST PHAN CUNG (192.168.4.1)
+// =========================================================================
+const char INDEX_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tủ Lạnh Toshiba ESP32</title>
+<style>
+  body{font-family:sans-serif;background:#0f172a;color:#fff;margin:0;padding:12px}
+  .card{background:#1e293b;padding:12px;border-radius:12px;margin-bottom:10px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .box{background:#334155;padding:10px;border-radius:8px;text-align:center}
+  .val{font-size:20px;font-weight:bold;color:#38bdf8;margin-top:4px}
+  button{width:100%;padding:11px;border:none;border-radius:8px;font-size:14px;font-weight:bold;color:#fff;background:#0284c7;margin-top:6px}
+  .on{background:#16a34a} .off{background:#dc2626} .warn{background:#d97706}
+</style></head><body>
+  <h3 style="text-align:center;margin:0 0 10px 0;">TỦ LẠNH TOSHIBA INVERTER</h3>
+  <div class="card grid">
+    <div class="box">Ngăn Lạnh (10k)<div class="val" id="t2">--</div></div>
+    <div class="box">Khoang Đá (2k)<div class="val" id="t3">--</div></div>
+    <div class="box">Xả Đá (5k)<div class="val" id="t1">--</div></div>
+    <div class="box">Môi Trường (2k)<div class="val" id="t4">--</div></div>
+  </div>
+  <div class="card">
+    <div>Chế độ: <b id="st" style="color:#4ade80;">--</b> | Mức lạnh: <b id="muc">--</b></div>
+    <div style="margin-top:6px;">Cửa tủ: <b id="cua">--</b> | Quạt: <b id="rpm">--</b></div>
+    <div style="margin-top:6px;">Lốc Inverter: <b id="loc">--</b></div>
+  </div>
+  <div class="card">
+    <b>Điều Khiển Chính:</b>
+    <button onclick="cmd('muc',1)">Đổi Mức Lạnh (1 -> 4)</button>
+    <div class="grid">
+      <button class="on" onclick="cmd('auto',1)">Chạy Tự Động (Auto)</button>
+      <button class="warn" onclick="cmd('xada',1)">Ép Xả Đá (Auto)</button>
+    </div>
+  </div>
+  <div class="card">
+    <b>Test Từng Thiết Bị (Chế Độ Tay):</b>
+    <div class="grid">
+      <button class="on" onclick="cmd('testfan',1)">Bật Quạt (IN3)</button>
+      <button class="off" onclick="cmd('testfan',0)">Tắt Quạt</button>
+      <button class="on" onclick="cmd('testblock',80)">Test Lốc 80% (IN2)</button>
+      <button class="off" onclick="cmd('testblock',0)">Tắt Lốc</button>
+      <button class="warn" onclick="cmd('testxada',1)">Test Xả Đá (IN1)</button>
+      <button class="off" onclick="cmd('testxada',0)">Tắt Xả Đá</button>
+    </div>
+    <button style="background:#475569;margin-top:10px;" onclick="location.href='/update'">Cập Nhật Firmware Qua Wi-Fi (OTA)</button>
+  </div>
+<script>
+  function cmd(k,v){ fetch('/cmd?'+k+'='+v).then(()=>load()); }
+  function load(){
+    fetch('/data').then(r=>r.json()).then(d=>{
+      document.getElementById('t1').innerText = d.t1 + ' °C';
+      document.getElementById('t2').innerText = d.t2 + ' °C';
+      document.getElementById('t3').innerText = d.t3 + ' °C';
+      document.getElementById('t4').innerText = d.t4 + ' °C';
+      document.getElementById('st').innerText = d.xada ? 'ĐANG XẢ ĐÁ' : (d.auto ? 'TỰ ĐỘNG' : 'TEST TAY');
+      document.getElementById('muc').innerText = 'Mức ' + d.muc + ' (' + d.target + '°C)';
+      document.getElementById('cua').innerText = d.cua ? 'ĐANG MỞ (Đèn Sáng)' : 'ĐÃ ĐÓNG';
+      document.getElementById('rpm').innerText = d.fan ? ('CHẠY (' + d.rpm + ' RPM)') : 'DỪNG';
+      document.getElementById('loc').innerText = d.loc > 0 ? ('CHẠY ' + d.loc + '%') : 'NGẮT';
+    });
+  }
+  setInterval(load, 1000); load();
+</script></body></html>
+)rawliteral";
+
+void setup() {
+  Serial.begin(115200);
+  prefs.begin("toshiba", false);
+  mucNhiet = prefs.getInt("muc", 2);
+  if (mucNhiet < 1 || mucNhiet > 4) mucNhiet = 2;
+
+  pinMode(PIN_RL_XADA, OUTPUT);      digitalWrite(PIN_RL_XADA, HIGH);
+  pinMode(PIN_RL_BLOCK_PWR, OUTPUT); digitalWrite(PIN_RL_BLOCK_PWR, HIGH);
+  pinMode(PIN_RL_QUAT, OUTPUT);      digitalWrite(PIN_RL_QUAT, HIGH);
+  pinMode(PIN_RL_DEN, OUTPUT);       digitalWrite(PIN_RL_DEN, HIGH);
+
+  pinMode(PIN_NUT_SW1, INPUT_PULLUP);
+  pinMode(PIN_CONGTAC_CUA, INPUT_PULLUP);
+  pinMode(PIN_LED1, OUTPUT); pinMode(PIN_LED2, OUTPUT);
+  pinMode(PIN_LED3, OUTPUT); pinMode(PIN_LED4, OUTPUT);
+  capNhatLedBoPhim();
+
+  ledcAttach(PIN_PWM_BLOCK, PWM_FREQ_BLOCK, PWM_RES);
+  ledcWrite(PIN_PWM_BLOCK, 0);
+
+  pinMode(PIN_HALL_QUAT, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(PIN_HALL_QUAT), ngatHall, FALLING);
+
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID, AP_PASS);
+
+  server.on("/", []() { server.send_P(200, "text/html", INDEX_HTML); });
+  server.on("/data", []() {
+    String json = "{\"t1\":" + String(tXaDa,1) + ",\"t2\":" + String(tNganMat,1) +
+                  ",\"t3\":" + String(tNganDa,1) + ",\"t4\":" + String(tMoiTruong,1) +
+                  ",\"xada\":" + String(dangXaDa?1:0) + ",\"auto\":" + String(cheDoAuto?1:0) +
+                  ",\"muc\":" + String(mucNhiet) + ",\"target\":" + String(NGAT_MAT[mucNhiet],1) +
+                  ",\"cua\":" + String(cuaMo?1:0) + ",\"fan\":" + String(quatDangChay?1:0) +
+                  ",\"rpm\":" + String(fanRPM) + ",\"loc\":" + String(tocDoLocPct) + "}";
+    server.send(200, "application/json", json);
+  });
+
+  server.on("/cmd", []() {
+    if (server.hasArg("muc")) {
+      mucNhiet = (mucNhiet % 4) + 1;
+      prefs.putInt("muc", mucNhiet);
+      capNhatLedBoPhim();
+    }
+    if (server.hasArg("auto")) {
+      cheDoAuto = true;
+      dangXaDa = false;
+      digitalWrite(PIN_RL_XADA, HIGH);
+    }
+    if (server.hasArg("xada")) {
+      cheDoAuto = true;
+      dangXaDa = true;
+      batDauXaDa = millis();
+      dieuKhienLoc(0);
+      dieuKhienQuat(false);
+      digitalWrite(PIN_RL_XADA, LOW);
+    }
+    if (server.hasArg("testfan")) {
+      cheDoAuto = false;
+      dieuKhienQuat(server.arg("testfan").toInt() == 1);
+    }
+    if (server.hasArg("testblock")) {
+      cheDoAuto = false;
+      
