@@ -7,9 +7,6 @@
 const char* AP_SSID = "TuLanh_Toshiba_Inverter";
 const char* AP_PASS = "88888888";
 
-// =========================================================================
-// SO DO CHAN CHUAN (TANG DAN DEU TU G4 DEN G35)
-// =========================================================================
 // 1. Cum Bo phim 7 day (KB-5150&)
 #define PIN_LED1         4   // Day Hong bo phim (Muc 1)
 #define PIN_LED2         5   // Day Vang bo phim (Muc 2)
@@ -20,7 +17,7 @@ const char* AP_PASS = "88888888";
 // 2. Cum 4 Kenh Relay (Kich muc LOW)
 #define PIN_RL_XADA      13  // IN1: Xa da 220V
 #define PIN_RL_BLOCK_PWR 14  // IN2: Nguon 220V bo cong suat loc
-#define PIN_RL_QUAT      16  // IN3: Quat dan lanh (COM3=+5V, NO3 qua tro 3.6k -> day Vang)
+#define PIN_RL_QUAT      16  // IN3: Quat dan lanh (COM3=+5V, NO3 -> day Vang F-FAN)
 #define PIN_RL_DEN       17  // IN4: Den khoang tu (COM4=GND, NO4 -> day Trang den LED)
 
 // 3. Cum Tin hieu Tu & PWM Loc
@@ -34,17 +31,13 @@ const char* AP_PASS = "88888888";
 #define PIN_CB_NGANDA    34  // Cam bien Khoang da (2k)
 #define PIN_CB_MOITRUONG 35  // Cam bien Moi truong (2k)
 
-// =========================================================================
-// THONG SO CAI DAT & BIEN HE THONG
-// =========================================================================
 const float R_PULLUP = 3600.0;
 const int PWM_FREQ_BLOCK = 1000;
 const int PWM_RES        = 8;
 
-// Bang nhiet do chay/ngat theo 4 muc chon (Muc 1 -> Muc 4)
-const float NGAT_MAT = {0, 6.0, 5.0, 4.0, 3.0};
-const float CHAY_MAT = {0, 8.5, 7.5, 6.5, 5.5};
-const float NGAT_DA  = {0, -16.0, -18.0, -20.0, -22.0};
+const float NGAT_MAT[] = {0, 6.0, 5.0, 4.0, 3.0};
+const float CHAY_MAT[] = {0, 8.5, 7.5, 6.5, 5.5};
+const float NGAT_DA[]  = {0, -16.0, -18.0, -20.0, -22.0};
 
 float tXaDa = 0, tNganMat = 0, tNganDa = 0, tMoiTruong = 0;
 int mucNhiet = 2;
@@ -82,7 +75,6 @@ float docNhietDo(int pin, float r25, float beta) {
   return (1.0 / steinhart) - 273.15;
 }
 
-// Kich transistor NPN Q1-Q4 tren bo phim: HIGH = Sang 1 bong dang chon
 void capNhatLedBoPhim() {
   digitalWrite(PIN_LED1, mucNhiet == 1 ? HIGH : LOW);
   digitalWrite(PIN_LED2, mucNhiet == 2 ? HIGH : LOW);
@@ -110,9 +102,6 @@ void dieuKhienQuat(bool bat) {
   digitalWrite(PIN_RL_QUAT, bat ? LOW : HIGH);
 }
 
-// =========================================================================
-// GIAO DIEN WEB DIEU KHIEN & TEST PHAN CUNG (192.168.4.1)
-// =========================================================================
 const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Tủ Lạnh Toshiba ESP32</title>
@@ -238,4 +227,15 @@ void setup() {
     }
     if (server.hasArg("testblock")) {
       cheDoAuto = false;
-      
+      dieuKhienLoc(server.arg("testblock").toInt(), true);
+    }
+    if (server.hasArg("testxada")) {
+      cheDoAuto = false;
+      dangXaDa = (server.arg("testxada").toInt() == 1);
+      digitalWrite(PIN_RL_XADA, dangXaDa ? LOW : HIGH);
+    }
+    server.send(200, "text/plain", "OK");
+  });
+
+  server.on("/update", HTTP_GET, []() {
+  
